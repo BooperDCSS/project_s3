@@ -1,9 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
 	"github.com/google/uuid"
@@ -48,12 +52,31 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// get the file extension without the "image/" text and create new file on filesystem
+	fileExtension := strings.TrimPrefix(mediaType, "image/")
+	fileName := fmt.Sprintf("%s.%s", videoIDString, fileExtension)
+	newFile, err := os.Create(filepath.Join(cfg.assetsRoot, fileName))
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "error creating new file for thumbnail", err)
+		return
+	}
+
+	// read the file's data to prepare for copying
 	fileData, err := io.ReadAll(file)
 	if err != nil {
 		respondWithError(w, http.StatusBadRequest, "unable to read file data", err)
 		return
 	}
 
+	fileContent := bytes.NewReader(fileData)
+
+	_, err = io.Copy(newFile, fileContent)
+	if err != nil {
+		respondWithError(w, http.StatusInternalServerError, "error copying thumbnail to destination", err)
+		return
+	}
+
+	// get the video data so we can update its thumbnail URL data
 	video, err := cfg.db.GetVideo(videoID)
 	if err != nil {
 		respondWithError(w, http.StatusNotFound, "unable to retrieve video data", err)
@@ -65,17 +88,12 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	videoThumbnails[videoID] = thumbnail{
-		data:      fileData,
-		mediaType: mediaType,
-	}
-
-	url := fmt.Sprintf("http://localhost:%s/api/thumbnails/%s", cfg.port, videoIDString)
-	video.ThumbnailURL = &url
+	// the thumbnail URL is now a filepath; update video metadata to reflect change
+	newURL := fmt.Sprintf("http://localhost:%s/assets/%s.%s", cfg.port, videoIDString, fileExtension)
+	video.ThumbnailURL = &newURL
 
 	err = cfg.db.UpdateVideo(video)
 	if err != nil {
-		delete(videoThumbnails, videoID) // get rid of the thumbnail data in the map
 		respondWithError(w, http.StatusInternalServerError, "could not update video", err)
 		return
 	}

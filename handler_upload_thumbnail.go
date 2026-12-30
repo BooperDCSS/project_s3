@@ -4,10 +4,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"time"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
-	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/database"
 	"github.com/google/uuid"
 )
 
@@ -42,7 +40,14 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	defer file.Close()
+
 	mediaType := fileHeader.Header.Get("Content-Type")
+	if mediaType == "" {
+		respondWithError(w, http.StatusBadRequest, "missing Content-Type for thumbnail", err)
+		return
+	}
+
 	fileData, err := io.ReadAll(file)
 	if err != nil {
 		respondWithError(w, http.StatusBadRequest, "unable to read file data", err)
@@ -65,23 +70,21 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		mediaType: mediaType,
 	}
 
-	newUrl := fmt.Sprintf("http://localhost:%v/api/thumbnails/%v", cfg.port, videoIDString)
-	video.ThumbnailURL = &newUrl
+	url := fmt.Sprintf("http://localhost:%s/api/thumbnails/%s", cfg.port, videoIDString)
+	video.ThumbnailURL = &url
 
 	err = cfg.db.UpdateVideo(video)
 	if err != nil {
+		delete(videoThumbnails, videoID) // get rid of the thumbnail data in the map
 		respondWithError(w, http.StatusInternalServerError, "could not update video", err)
 		return
 	}
 
-	respondWithJSON(w, http.StatusOK, database.Video{
-		ID:           video.ID,
-		CreatedAt:    video.CreatedAt,
-		UpdatedAt:    time.Now(),
-		ThumbnailURL: video.ThumbnailURL,
-		VideoURL:     video.VideoURL,
-		Title:        video.Title,
-		Description:  video.Description,
-		UserID:       video.UserID,
-	})
+	updatedVideoData, err := cfg.db.GetVideo(videoID) // get the video with updated metadata from db
+	if err != nil {
+		respondWithError(w, http.StatusNotFound, "unable to retrieve video data", err)
+		return
+	}
+
+	respondWithJSON(w, http.StatusOK, updatedVideoData)
 }

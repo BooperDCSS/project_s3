@@ -1,13 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"io"
+	"log"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
 	"github.com/google/uuid"
@@ -46,31 +46,43 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 
 	defer file.Close()
 
-	mediaType := fileHeader.Header.Get("Content-Type")
-	if mediaType == "" {
-		respondWithError(w, http.StatusBadRequest, "missing Content-Type for thumbnail", err)
+	contentHeaderData := fileHeader.Header.Get("Content-Type")
+	if contentHeaderData == "" {
+		respondWithError(w, http.StatusBadRequest, "missing Content-Type for thumbnail", nil)
 		return
 	}
 
+	mediaType, mediaParams, err := mime.ParseMediaType(contentHeaderData)
+	if imageOK := mediaType == "image/jpeg" || mediaType =="image/png"; !imageOK {
+		respondWithError(w, http.StatusBadRequest, "only jpeg and png allowed", nil)
+		return
+	}
+
+	if len(mediaParams) == 0 {
+		log.Println("no params in Content-Type")
+	}
+
 	// get the file extension without the "image/" text and create new file on filesystem
-	fileExtension := strings.TrimPrefix(mediaType, "image/")
+	fileExtension := getMediaExt(mediaType)
+	if err != nil {
+		respondWithError(w, http.StatusBadRequest, "could not retrieve media type from Content-Type data", err)
+		return
+	}
+
+	
 	fileName := fmt.Sprintf("%s.%s", videoIDString, fileExtension)
-	newFile, err := os.Create(filepath.Join(cfg.assetsRoot, fileName))
+	assetFullPath := filepath.Join(cfg.assetsRoot, fileName)
+
+	newFile, err := os.Create(assetFullPath)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "error creating new file for thumbnail", err)
 		return
 	}
 
-	// read the file's data to prepare for copying
-	fileData, err := io.ReadAll(file)
-	if err != nil {
-		respondWithError(w, http.StatusBadRequest, "unable to read file data", err)
-		return
-	}
+	defer newFile.Close()
 
-	fileContent := bytes.NewReader(fileData)
-
-	_, err = io.Copy(newFile, fileContent)
+	// multipart.File fulfills the Reader interface, no need to ReadAll anymore
+	_, err = io.Copy(newFile, file)
 	if err != nil {
 		respondWithError(w, http.StatusInternalServerError, "error copying thumbnail to destination", err)
 		return
@@ -89,7 +101,7 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 	}
 
 	// the thumbnail URL is now a filepath; update video metadata to reflect change
-	newURL := fmt.Sprintf("http://localhost:%s/assets/%s.%s", cfg.port, videoIDString, fileExtension)
+	newURL := fmt.Sprintf("http://localhost:%s/assets/%s", cfg.port, fileName)
 	video.ThumbnailURL = &newURL
 
 	err = cfg.db.UpdateVideo(video)
